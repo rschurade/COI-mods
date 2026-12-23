@@ -1,6 +1,14 @@
 Shipping++ — Changelog
 ================================
 
+v0.6.7
+------
+Requires game version 0.8.9 or newer.
+- Mixed cargo (mixed loose material, recyclables) can be shipped. It
+  could be selected at a terminal, but the cranes never moved it.
+- Belts can deliver mixed cargo to a terminal module.
+- Selling a ship no longer destroys the mixed cargo it carries.
+
 v0.6.6
 ------
 Requires game version 0.8.8 or newer.

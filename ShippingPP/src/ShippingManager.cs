@@ -1032,6 +1032,13 @@ public class ShippingManager
             ProductProto product = module?.StoredProduct.ValueOrNull;
             if (module != null && product != null && module.Quantity.IsPositive)
             {
+                if (product.MixedCategory.HasValue)
+                {
+                    // A plain quantity would lose what the mixed cargo consists of.
+                    Terminals.LocalCargoExchange.GetShipBuffer(module)
+                        ?.ClearAndStoreProduct(assets);
+                    continue;
+                }
                 assets.StoreProduct(product.WithQuantity(module.Quantity), null);
             }
         }

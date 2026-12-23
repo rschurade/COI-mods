@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Reflection;
 using Mafi;
+using Mafi.Collections;
 using Mafi.Core;
 using Mafi.Core.Buildings.Cargo;
 using Mafi.Core.Buildings.Cargo.Modules;
@@ -27,6 +28,13 @@ namespace ShippingPP.Terminals;
 /// The module's own private crane/pipe timers, pending quantities and electricity consumer are
 /// driven via reflection, so crane animations, power draw, transfer rates, the module state UI
 /// and save/load all behave exactly like vanilla (the pending state is saved with the module).
+///
+/// Mixed cargo (0.8.8: mixed loose material, recyclables) carries a breakdown of its members that
+/// a pending <see cref="ProductQuantity"/> cannot hold, and the game's buffers refuse to move it
+/// as a plain quantity. It therefore goes straight from one buffer to the other in a single step
+/// (<see cref="moveMixed"/>): exports when the crane starts, imports when the crane is done, where
+/// the pending quantities only drive the animation and reserve space. Nothing is ever in transit,
+/// so nothing can be lost when a ship or terminal disappears in between.
 /// </summary>
 internal static class LocalCargoExchange
 {
@@ -44,6 +52,7 @@ internal static class LocalCargoExchange
     private static FieldInfo s_isPipeDown;
     private static PropertyInfo s_isOperational;
     private static PropertyInfo s_buffer;
+    private static FieldInfo s_shipBuffer;
     private static MethodInfo s_tryConsume;
     private static Duration s_durationToLowerPipe;
 
@@ -68,6 +77,12 @@ internal static class LocalCargoExchange
         s_isPipeDown = findField(module, "IsPipeDown");
         s_isOperational = findProperty(module, "IsOperational");
         s_buffer = findProperty(module, "Buffer");
+        s_shipBuffer = findField(typeof(CargoShipModule), "m_buffer");
+        if (s_shipBuffer == null)
+        {
+            Log.Error("Shipping++: CargoShipModule.m_buffer not resolved; "
+                + "mixed cargo cannot be shipped.");
+        }
         s_tryConsume = s_electricityConsumer?.FieldType.GetMethod("TryConsume",
             new[] { typeof(bool) });
         FieldInfo lowerPipe = module.GetField("DURATION_TO_LOWER_PIPE",
@@ -138,7 +153,12 @@ internal static class LocalCargoExchange
         // Crane animation in progress: hand the pending cargo over at the drop point.
         if (craneTimer.Decrement())
         {
-            if (pendingToShip.IsNotEmpty
+            if (pendingToShip.IsNotEmpty && pendingToShip.Product.MixedCategory.HasValue)
+            {
+                // Saved by an older version, which never got it out of the buffer.
+                s_pendingToShip.SetValue(module, ProductQuantity.None);
+            }
+            else if (pendingToShip.IsNotEmpty
                 && craneTimer.PercentFinished >= module.Prototype.PercentOfAnimationToDropCargoToShip)
             {
                 CargoShipModule shipModule = findShipModuleFor(dockedShip, pendingToShip.Product,
@@ -164,6 +184,13 @@ internal static class LocalCargoExchange
             else if (pendingFromShip.IsNotEmpty && craneTimer.PercentFinished
                 >= module.Prototype.PercentOfAnimationToDropCargoToShip.InverseTo100())
             {
+                if (pendingFromShip.Product.MixedCategory.HasValue)
+                {
+                    // Stays on the ship until the crane is done.
+                    s_pendingToStorage.SetValue(module, pendingFromShip);
+                    s_pendingFromShip.SetValue(module, ProductQuantity.None);
+                    return;
+                }
                 CargoShipModule shipModule = findShipModuleFor(dockedShip, pendingFromShip.Product,
                     needsCapacity: false);
                 if (shipModule == null || shipModule.Quantity < pendingFromShip.Quantity)
@@ -183,7 +210,14 @@ internal static class LocalCargoExchange
 
         // Commit the imported batch into the module buffer.
         var pendingToStorage = (ProductQuantity)s_pendingToStorage.GetValue(module);
-        if (pendingToStorage.IsNotEmpty)
+        if (pendingToStorage.IsNotEmpty && pendingToStorage.Product.MixedCategory.HasValue)
+        {
+            s_pendingToStorage.SetValue(module, ProductQuantity.None);
+            moveMixed(module, GetShipBuffer(findShipModuleFor(dockedShip, pendingToStorage.Product,
+                needsCapacity: false)), getBuffer(module), pendingToStorage.Quantity,
+                isExport: false, productsManager);
+        }
+        else if (pendingToStorage.IsNotEmpty)
         {
             var buffer = getBuffer(module);
             Quantity leftover = buffer != null
@@ -241,6 +275,14 @@ internal static class LocalCargoExchange
             pipeTimer.Start(s_durationToLowerPipe);
             return;
         }
+        if (availableExport.Product.MixedCategory.HasValue)
+        {
+            moveMixed(module, getBuffer(module), GetShipBuffer(findShipModuleFor(dockedShip,
+                availableExport.Product, needsCapacity: true)), availableExport.Quantity,
+                isExport: true, productsManager);
+            craneTimer.Start(module.Prototype.DurationPerExchange);
+            return;
+        }
         s_pendingToShip.SetValue(module, availableExport);
         getBuffer(module).RemoveExactly(availableExport.Quantity);
         craneTimer.Start(module.Prototype.DurationPerExchange);
@@ -259,6 +301,10 @@ internal static class LocalCargoExchange
         {
             return ProductQuantity.None;
         }
+        if (module.StoredProduct.Value.MixedCategory.HasValue && GetShipBuffer(shipModule) == null)
+        {
+            return ProductQuantity.None;
+        }
         return module.StoredProduct.Value.WithQuantity(
             shipModule.Quantity.Min(module.Prototype.QuantityPerExchange));
     }
@@ -273,6 +319,11 @@ internal static class LocalCargoExchange
         }
         CargoShipModule shipModule = findShipModuleFor(ship, buffer.Product, needsCapacity: true);
         if (shipModule == null || !shipModule.CargoShip.IsDocked)
+        {
+            return ProductQuantity.None;
+        }
+        if (buffer.Product.MixedCategory.HasValue
+            && (GetShipBuffer(shipModule) == null || !shipModule.CanAcceptCargo()))
         {
             return ProductQuantity.None;
         }
@@ -317,6 +368,90 @@ internal static class LocalCargoExchange
         // from ProductBuffer).
         var option = (Option<LogisticsBuffer>)s_buffer.GetValue(module);
         return option.ValueOrNull;
+    }
+
+    /// <summary>The cargo buffer of a ship module, or null if it has none (no product).</summary>
+    internal static ProductBuffer GetShipBuffer(CargoShipModule shipModule)
+    {
+        return shipModule == null || s_shipBuffer == null
+            ? null
+            : ((Option<ProductBuffer>)s_shipBuffer.GetValue(shipModule)).ValueOrNull;
+    }
+
+    /// <summary>
+    /// Moves mixed cargo together with its breakdown and reports it as exported/imported. Members
+    /// that carry their own statistics are reported one by one (the game skips or misbooks the
+    /// placeholder product there), other categories as the mixed product itself.
+    /// </summary>
+    private static void moveMixed(CargoDepotModule module, ProductBuffer from, ProductBuffer to,
+        Quantity quantity, bool isExport, IProductsManager productsManager)
+    {
+        if (from == null || to == null)
+        {
+            return; // Ship gone while the crane was moving; the cargo stayed where it was.
+        }
+        var before = new Lyst<ProductQuantity>();
+        from.GetMixedBreakdown(before);
+        Quantity moved = from.TransferTo(to, quantity, doNotReport: false);
+        if (moved.IsNotPositive)
+        {
+            return;
+        }
+        if (!from.Product.MixedCategory.Value.MembersCarryStats)
+        {
+            report(from.Product.WithQuantity(moved));
+            return;
+        }
+        foreach (ProductQuantity member in before)
+        {
+            Quantity diff = member.Quantity - from.GetQuantityOfMixedMember(member.Product);
+            if (diff.IsPositive)
+            {
+                report(member.Product.WithQuantity(diff));
+            }
+        }
+
+        void report(ProductQuantity pq)
+        {
+            if (isExport)
+            {
+                productsManager.ProductDestroyed(module.Prototype, pq.Product, pq.Quantity,
+                    DestroyReason.Export);
+            }
+            else
+            {
+                productsManager.ProductCreated(module.Prototype, pq.Product, pq.Quantity,
+                    CreateReason.Imported);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Takes members of the module's mixed product arriving on a belt, which
+    /// <c>CargoDepotModule</c> refuses because they are not the mixed product itself. Same rules
+    /// as a vanilla storage. Returns the quantity that was not taken.
+    /// </summary>
+    internal static Quantity ReceiveMixedFromPort(CargoDepotModule module, ProductQuantity pq)
+    {
+        LogisticsBuffer buffer = module.Buffer.ValueOrNull;
+        if (module.IsNotEnabled || buffer == null || buffer.CleaningMode
+            || buffer.Product.MixedCategory.IsNone || buffer.Product == pq.Product
+            || (pq.Product.PlaceholderOrSelf != buffer.Product
+                && !buffer.Product.CanStoreAsMixedMember(pq.Product)))
+        {
+            return pq.Quantity;
+        }
+        if (module.DestroyReceivedProductIfInvalid(pq))
+        {
+            return Quantity.Zero;
+        }
+        // The module's own UsableCapacity leaves room for what the crane is bringing in.
+        Quantity toStore = pq.Quantity.Min(module.UsableCapacity);
+        if (toStore.IsNotPositive)
+        {
+            return pq.Quantity;
+        }
+        return pq.Quantity - toStore + buffer.StoreAsMuchAs(pq.Product, toStore);
     }
 
     private static void returnToBuffer(CargoDepotModule module, ProductQuantity pq,
