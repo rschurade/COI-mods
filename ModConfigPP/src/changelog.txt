@@ -1,6 +1,14 @@
 ModConfig++ — Changelog
 ================================
 
+v0.1.2
+------
+- Works with game version 0.8.9 (no changes needed).
+
+v0.1.1
+------
+- Works with game version 0.8.8 (no changes needed).
+
 v0.1.0
 ------
 - Initial release: a "Mod settings" entry in the in-game menu (Esc)
