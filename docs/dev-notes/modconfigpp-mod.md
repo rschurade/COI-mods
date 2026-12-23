@@ -26,3 +26,5 @@ Values persist in the save automatically. The feature was first drafted inside E
 0.9.12 (never released) and extracted; ElevationPP stayed at 0.9.11. A third-party
 "ModConfigEditor" mod exists (awkward UX, closed source) — the user has it in the Mods folder;
 both patch the escape menu.
+
+0.1.1 (game 0.8.8) was released without its own commit. 0.1.2 (2026-12-23, commit `709b3cc`, min 0.8.5 / max verified 0.8.9; tested in game, zip built): no code changes needed for 0.8.9.

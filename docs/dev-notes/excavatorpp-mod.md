@@ -42,3 +42,11 @@ call-scoped flags over transpilers on methods other mods also rewrite; the rollb
 prints the innermost exception (Harmony wraps transpiler throws in TargetInvocationException).
 
 0.1.3 RELEASED 2026-10-29 (commit `ec904a9`, tag `ExcavatorPP-0.1.3`, pushed; min/max game 0.8.8): 0.8.8 replaced the excavator's `VehicleCargo m_cargo` with a mixed product buffer (`m_cargoBuffer`), so handleLoadTruck's two empty checks are now the excavator's own `IsEmpty`; transpiler retargeted (second call → ShouldEndUnloadSession(Excavator)). Everything else (cleanup → ClearCargoImmediately, decide-gate IsNotEmpty/IsEmpty, fields) unchanged in 0.8.8.
+
+RETIRED 2026-12-23 (decided by the user): game 0.8.9 tops up partial buckets itself
+(MiningJob.shouldTopUpBucket / CanTopUpBucketNow, Excavator.shouldRefillBeforeNextTruck), so
+there is no 0.1.4; 0.1.3 stays available for older game versions. Known bug left in 0.1.3
+(forum bug #21537): vehicle recovery, move orders and unassigning can leave an excavator with
+cargo stuck. MiningJob.cleanup also runs when a job is CANCELLED, where the mod must not suppress
+ClearCargoImmediately (it also resets m_forceUnloadToTruck); would need a check of
+MiningJob.IsBeingCancelled in CleanupPrefix. Workaround: remove the mod.
