@@ -49,7 +49,10 @@ internal static class ConnectorPillarSupportPatch
         }
         s_applied = true;
 
-        MethodBase target = AccessTools.Method(typeof(TransportsConstructionHelper), "FindUnsupportedRegionAround");
+        // 0.8.9 has two public overloads that both end up in this private method (the game itself uses
+        // the one taking a Transport); older versions only have the single public method.
+        MethodBase target = AccessTools.Method(typeof(TransportsConstructionHelper), "findUnsupportedRegionAround")
+            ?? AccessTools.Method(typeof(TransportsConstructionHelper), "FindUnsupportedRegionAround");
         if (target == null)
         {
             Log.Error("Elevation++: TransportsConstructionHelper.FindUnsupportedRegionAround not found; "

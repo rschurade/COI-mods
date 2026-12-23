@@ -83,8 +83,7 @@ internal static class SideTrackPillarsPatch
     private static FieldInfo s_pillarsRendererField;
     private static FieldInfo s_inputSchedulerField;
     private static FieldInfo s_shortcutsField;
-    private static FieldInfo s_createSoundField;
-    private static FieldInfo s_invalidSoundField;
+    private static FieldInfo s_uiSoundsField;
 
     private static FieldInfo s_previewPillarField;
     private static FieldInfo s_graphManagerField;
@@ -189,8 +188,7 @@ internal static class SideTrackPillarsPatch
         s_pillarsRendererField = AccessTools.Field(controller, "m_pillarsRenderer");
         s_inputSchedulerField = AccessTools.Field(controller, "m_inputScheduler");
         s_shortcutsField = AccessTools.Field(controller, "m_shortcutsManager");
-        s_createSoundField = AccessTools.Field(controller, "m_createSound");
-        s_invalidSoundField = AccessTools.Field(controller, "m_invalidSound");
+        s_uiSoundsField = AccessTools.Field(controller, "m_uiSounds");
         s_previewPillarField = AccessTools.Field(controller, "m_previewPillar");
         s_graphManagerField = AccessTools.Field(controller, "m_trainTracksGraphManager");
         s_entitiesManagerField = AccessTools.Field(typeof(TrainTracksPillarManager), "m_entitiesManager");
@@ -339,7 +337,7 @@ internal static class SideTrackPillarsPatch
                 if (proposal == null || !proposal.Valid || !proposal.Replace
                     || proposal.ReplacePillarId != clickedPillar.Id)
                 {
-                    playSound(__instance, s_invalidSoundField);
+                    playSound(__instance, "InvalidOp");
                     __result = true;
                     return false;
                 }
@@ -359,7 +357,7 @@ internal static class SideTrackPillarsPatch
                 if (proposal == null || !proposal.Valid || proposal.Replace
                     || proposal.TrackId != track.Id || proposal.BlockIdx != selected.Second.Value)
                 {
-                    playSound(__instance, s_invalidSoundField);
+                    playSound(__instance, "InvalidOp");
                     __result = true;
                     return false;
                 }
@@ -388,7 +386,7 @@ internal static class SideTrackPillarsPatch
             s_previewDataField.SetValue(__instance, null);
             s_needsHighlightField.SetValue(__instance, true);
             hidePreviews(__instance);
-            playSound(__instance, s_createSoundField);
+            playSound(__instance, "BuildingPlaced");
             __result = true;
             return false;
         }
@@ -472,12 +470,15 @@ internal static class SideTrackPillarsPatch
         }
     }
 
-    private static void playSound(object controller, FieldInfo soundField)
+    /// <summary>Plays one of the game's UI sounds (<c>UiSound</c>) through the tool's own player.</summary>
+    private static void playSound(object controller, string soundName)
     {
         try
         {
-            object source = soundField?.GetValue(controller);
-            source?.GetType().GetMethod("Play", Type.EmptyTypes)?.Invoke(source, null);
+            object player = s_uiSoundsField?.GetValue(controller);
+            MethodInfo play = player == null ? null : AccessTools.Method(player.GetType(), "Play");
+            play?.Invoke(player,
+                new[] { Enum.Parse(play.GetParameters()[0].ParameterType, soundName) });
         }
         catch
         {

@@ -1,6 +1,13 @@
 Elevation++ — Changelog
 ================================
 
+v0.9.14
+-------
+- Works with game version 0.8.9: elevated belts and pipes between two
+  connectors stay up without a pillar again (a change in the game had
+  switched this feature off).
+- The side pillar tool plays its sounds again.
+
 v0.9.13
 -------
 Requires game version 0.8.8 or newer.
