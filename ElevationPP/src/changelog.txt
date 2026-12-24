@@ -1,6 +1,13 @@
 Elevation++ — Changelog
 ================================
 
+v0.9.15
+-------
+- Fixed an error in the track preview when several track pieces are
+  previewed at once, for example when pasting a blueprint ("A function
+  stopped working after repeated errors:
+  TrainTracksPreviewGraphManager.readGameStateFrequent").
+
 v0.9.14
 -------
 - Works with game version 0.8.9: elevated belts and pipes between two

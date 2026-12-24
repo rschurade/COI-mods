@@ -22,11 +22,17 @@ namespace ElevationPP.Stations;
 ///
 /// The graph's anchor model is simply "a block whose SupportDistance is zero": recomputation
 /// (clearSupportRecursive) collects zero-blocks as support sources and re-propagates from them
-/// rather than clearing them. So after a station's track piece is registered to the graph
-/// (RegisterEntityToGraph — also runs for every entity on save load), a postfix sets every
-/// block of the mod's station protos to zero via the graph's own addSupportInternal, which also
-/// propagates the support to neighbouring pieces. The anchors live exactly as long as the
-/// entity's graph registration.
+/// rather than clearing them. So once a station's track piece is registered to the graph, every
+/// block of the mod's station protos is set to zero via the graph's own addSupportInternal,
+/// which also propagates the support to neighbouring pieces. The anchors live exactly as long
+/// as the entity's graph registration.
+///
+/// Hook points: TrainTracksGraphManager.OnAfterEntityRegisteredToGraph (every track added in
+/// game) and TrainTracksGraphManager.initAfterLoad (registers all tracks of a save without
+/// calling the former). NEVER patch a method of the generic TrainTracksGraphManagerBase&lt;T&gt;:
+/// Mono shares its code between the real graph and the preview graph
+/// (TrainTracksPreviewGraphManager), so the patched copy, compiled for IEntityWithTrainTrack,
+/// also runs for previews and throws ArrayTypeMismatchException when their storage grows.
 /// </summary>
 internal static class ElevatedStationSupportPatch
 {
@@ -36,6 +42,8 @@ internal static class ElevatedStationSupportPatch
     private static bool s_runtimeErrorLogged;
 
     private static MethodInfo s_addSupportInternal;
+    private static MethodInfo s_triggerSupportChangedEvents;
+    private static FieldInfo s_entitiesManagerField;
 
     public static void TryApply()
     {
@@ -45,12 +53,16 @@ internal static class ElevatedStationSupportPatch
         }
         s_applied = true;
 
-        // The methods live on the generic base; Harmony requires patching the declared method
-        // on the constructed base type, not the subclass.
+        // Members of the generic base are only called here, never patched (see class comment).
         Type graphBase = typeof(TrainTracksGraphManagerBase<IEntityWithTrainTrack>);
-        MethodBase register = AccessTools.Method(graphBase, "RegisterEntityToGraph");
         s_addSupportInternal = AccessTools.Method(graphBase, "addSupportInternal");
-        if (register == null || s_addSupportInternal == null)
+        s_triggerSupportChangedEvents = AccessTools.Method(graphBase, "triggerSupportChangedEvents");
+        s_entitiesManagerField = AccessTools.Field(graphBase, "EntitiesManager");
+        MethodBase registered = AccessTools.DeclaredMethod(typeof(TrainTracksGraphManager),
+            "OnAfterEntityRegisteredToGraph");
+        MethodBase loaded = AccessTools.DeclaredMethod(typeof(TrainTracksGraphManager), "initAfterLoad");
+        if (s_addSupportInternal == null || s_triggerSupportChangedEvents == null
+            || s_entitiesManagerField == null || registered == null || loaded == null)
         {
             Log.Error("Elevation++: track graph internals not resolved; "
                 + "elevated station support patch skipped.");
@@ -60,8 +72,10 @@ internal static class ElevatedStationSupportPatch
         try
         {
             var harmony = new Harmony(HARMONY_ID);
-            harmony.Patch(register, postfix: new HarmonyMethod(
-                typeof(ElevatedStationSupportPatch), nameof(RegisterEntityToGraphPostfix)));
+            harmony.Patch(registered, postfix: new HarmonyMethod(
+                typeof(ElevatedStationSupportPatch), nameof(OnAfterRegisteredPostfix)));
+            harmony.Patch(loaded, postfix: new HarmonyMethod(
+                typeof(ElevatedStationSupportPatch), nameof(InitAfterLoadPostfix)));
             Log.Info("Elevation++: elevated station support patch applied.");
         }
         catch (Exception ex)
@@ -70,32 +84,66 @@ internal static class ElevatedStationSupportPatch
         }
     }
 
-    private static void RegisterEntityToGraphPostfix(object __instance, object trackEntity,
-        Set<TrainTrackId> trackIdsWithChangedSupport, TrainTrackId __result)
+    private static void OnAfterRegisteredPostfix(TrainTracksGraphManager __instance, TrainTrackId trackId)
     {
         try
         {
-            var entity = trackEntity as IEntityWithTrainTrack;
-            object proto = (entity as IEntity)?.Prototype;
-            if (!(proto is ElevatedStationRootProto || proto is ElevatedStationModuleProto
-                || proto is ElevatedStationFuelProto))
+            IEntityWithTrainTrack entity = __instance.GetTrackEntity(trackId);
+            if (!isElevatedStation(entity))
             {
                 return;
             }
-            int blockCount = entity.GetTransformedBlockData().Length;
-            for (int i = 0; i < blockCount; i++)
+            var changed = new Set<TrainTrackId>();
+            anchor(__instance, entity, trackId, changed);
+            // Vanilla fires the events for its own set of changed tracks right after this.
+            s_triggerSupportChangedEvents.Invoke(__instance, new object[] { changed, default(TrainTrackId) });
+        }
+        catch (Exception ex)
+        {
+            logOnce(ex);
+        }
+    }
+
+    /// <summary>Like vanilla, support restored on load fires no change events.</summary>
+    private static void InitAfterLoadPostfix(TrainTracksGraphManager __instance)
+    {
+        try
+        {
+            var entities = (EntitiesManager)s_entitiesManagerField.GetValue(__instance);
+            var changed = new Set<TrainTrackId>();
+            foreach (IEntityWithTrainTrack entity in entities.GetAllEntitiesOfType<IEntityWithTrainTrack>())
             {
-                s_addSupportInternal.Invoke(__instance, new object[]
+                if (isElevatedStation(entity) && entity.TrainTrackId.Value != 0)
                 {
-                    i, __result, RelTile1f.Zero, trackIdsWithChangedSupport,
-                    /* isForElectrification: */ false, /* recursionDepth: */ 0,
-                    /* ignoreLocalSupportDistanceUnchanged: */ false,
-                });
+                    anchor(__instance, entity, entity.TrainTrackId, changed);
+                }
             }
         }
         catch (Exception ex)
         {
             logOnce(ex);
+        }
+    }
+
+    private static bool isElevatedStation(IEntityWithTrainTrack entity)
+    {
+        object proto = (entity as IEntity)?.Prototype;
+        return proto is ElevatedStationRootProto || proto is ElevatedStationModuleProto
+            || proto is ElevatedStationFuelProto;
+    }
+
+    private static void anchor(TrainTracksGraphManager graph, IEntityWithTrainTrack entity,
+        TrainTrackId trackId, Set<TrainTrackId> changed)
+    {
+        int blockCount = entity.GetTransformedBlockData().Length;
+        for (int i = 0; i < blockCount; i++)
+        {
+            s_addSupportInternal.Invoke(graph, new object[]
+            {
+                i, trackId, RelTile1f.Zero, changed,
+                /* isForElectrification: */ false, /* recursionDepth: */ 0,
+                /* ignoreLocalSupportDistanceUnchanged: */ false,
+            });
         }
     }
 
